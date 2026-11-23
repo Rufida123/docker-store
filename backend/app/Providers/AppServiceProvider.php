@@ -54,7 +54,7 @@ class AppServiceProvider extends ServiceProvider
         // Performance tests only: X-Query-Count / X-Query-Time-Ms headers.
         // When PERF_QUERY_LOG is off the middleware is not in the stack at all.
         if (config('store.perf.query_log')) {
-            $this->app->make(\Illuminate\Foundation\Http\Kernel::class)
+            $this->app->make(\Illuminate\Contracts\Http\Kernel::class)
                 ->prependMiddleware(\App\Shared\Http\Middleware\QueryCounter::class);
         }
     }

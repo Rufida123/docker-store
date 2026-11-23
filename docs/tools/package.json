@@ -1,9 +1,12 @@
 {
   "name": "docker-store-docs-tools",
   "private": true,
-  "description": "Helper scripts for the API docs: runs the Postman collection and saves real responses as examples plus an HTML report.",
+  "description": "Helper scripts for the API docs and the proof scripts: runs the Postman collection and saves real responses as examples plus an HTML report; provides the STOMP client used by docs/proofs/realtime-*.mjs.",
   "scripts": {
     "save-examples": "node save-examples.js"
+  },
+  "dependencies": {
+    "@stomp/stompjs": "^7.0.0"
   },
   "devDependencies": {
     "newman": "^6.2.1",
