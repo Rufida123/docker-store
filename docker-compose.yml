@@ -1,3 +1,87 @@
+# ---- shared definitions for the scalable API (requirement 5) ----
+x-backend-build: &backend-build
+  context: .
+  dockerfile: backend/Dockerfile
+
+x-backend-environment: &backend-environment
+  APP_NAME: "Docker Store"
+  APP_ENV: production
+  APP_DEBUG: "false"
+  # The SAME key on every instance (and worker). No random per-container key.
+  APP_KEY: ${APP_KEY:?set the same APP_KEY in .env for all instances}
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: info
+  DB_CONNECTION: pgsql
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_DATABASE: ${POSTGRES_DB}
+  DB_USERNAME: ${POSTGRES_USER}
+  DB_PASSWORD: ${POSTGRES_PASSWORD}
+  CACHE_STORE: database
+  SESSION_DRIVER: array
+  QUEUE_CONNECTION: sync
+  JWT_SECRET: ${JWT_SECRET}
+  JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
+  ADMIN_EMAIL: ${ADMIN_EMAIL}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+  UPLOAD_DIR: /app/uploads
+  # Firebase push notifications (optional): put the service account JSON in ./secrets
+  FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase-service-account.json
+  # Inventory service (gRPC). No hard dependency: the catalog still serves
+  # with the inventory down, so the backend starts regardless.
+  INVENTORY_GRPC_ADDR: inventory:50051
+  INVENTORY_TIMEOUT_MS: 2000
+  INVENTORY_CONNECT_TIMEOUT_MS: 500
+  # Load tests only: X-Query-Count / X-Query-Time-Ms headers (docs/performance.md).
+  PERF_QUERY_LOG: ${PERF_QUERY_LOG:-false}
+  # Read replica (docs/performance.md, 6.6): reads may go to db_replica,
+  # writes always go to db. Empty = one connection to the primary.
+  DB_READ_HOST: ${DB_READ_HOST-db_replica} # "DB_READ_HOST=" turns the replica off
+  # Catalog cache (docs/performance.md, 6.4), shared by all instances.
+  REDIS_HOST: redis
+  CATALOG_CACHE_STORE: ${CATALOG_CACHE_STORE:-catalog}
+  # RabbitMQ (AMQP, internal network only): order events and real-time.
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_USER: ${RABBITMQ_USER}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+  # Outgoing email (SMTP), used by the mail workers.
+  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  MAIL_HOST: ${MAIL_HOST}
+  MAIL_PORT: ${MAIL_PORT:-587}
+  MAIL_SCHEME: ${MAIL_SCHEME:-}
+  MAIL_USERNAME: ${MAIL_USERNAME}
+  MAIL_PASSWORD: ${MAIL_PASSWORD}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+  MAIL_FROM_NAME: "Docker Store"
+
+# One API instance. No ports: only the load balancer is reachable from outside.
+# The alias "backend" keeps internal callers that use that name working
+# (Docker DNS then spreads them over the three instances).
+x-backend-instance: &backend-instance
+  build: *backend-build
+  image: docker-store-backend
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  volumes:
+    - uploads_laravel:/app/uploads # SAME volume on all instances (shared uploads)
+    - ./secrets:/run/secrets:ro    # never committed (see .gitignore)
+  healthcheck:
+    test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 3000) ? 0 : 1);"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 20s
+  networks:
+    default:
+      aliases:
+        - backend
+
 services:
   db:
     image: postgres:16-alpine
@@ -8,10 +92,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     # Primary of the streaming replication (docs/performance.md, 6.6).
-    # wal_level=replica is already PostgreSQL 16's default; the hba file adds
-    # the replication login; max_slot_wal_keep_size caps the WAL a stopped
-    # replica can make the primary keep (beyond it the slot is invalidated
-    # and the replica must be rebuilt, see README), so it can't fill the disk.
     command:
       - postgres
       - -c
@@ -35,115 +115,113 @@ services:
       timeout: 5s
       retries: 10
 
-  backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    container_name: laravel_backend
-    restart: unless-stopped
+  # One-shot job: migrations, seeders and RabbitMQ topology run exactly once,
+  # before any API instance, worker or scheduler starts.
+  migrate:
+    build: *backend-build
+    image: docker-store-backend
+    container_name: laravel_migrate
+    restart: "no"
+    healthcheck:
+      disable: true
     depends_on:
       db:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-    environment: &backend-environment
-      APP_NAME: "Docker Store"
-      APP_ENV: production
-      APP_DEBUG: "false"
-      APP_KEY: ${APP_KEY:-}
-      LOG_CHANNEL: stderr
-      LOG_LEVEL: info
-      DB_CONNECTION: pgsql
-      DB_HOST: db
-      DB_PORT: 5432
-      DB_DATABASE: ${POSTGRES_DB}
-      DB_USERNAME: ${POSTGRES_USER}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      CACHE_STORE: database
-      SESSION_DRIVER: array
-      QUEUE_CONNECTION: sync
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
-      ADMIN_EMAIL: ${ADMIN_EMAIL}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
-      UPLOAD_DIR: /app/uploads
-      # Firebase push notifications (optional): put the service account JSON in ./secrets
-      FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase-service-account.json
-      # Inventory service (gRPC). No hard dependency: the catalog still serves
-      # with the inventory down, so the backend starts regardless.
-      INVENTORY_GRPC_ADDR: inventory:50051
-      INVENTORY_TIMEOUT_MS: 2000
-      INVENTORY_CONNECT_TIMEOUT_MS: 500
-      # Load tests only: X-Query-Count / X-Query-Time-Ms headers (docs/performance.md).
-      PERF_QUERY_LOG: ${PERF_QUERY_LOG:-false}
-      # Read replica (docs/performance.md, 6.6): reads may go to db_replica,
-      # writes always go to db. Empty = one connection to the primary. The
-      # API never depends on the replica: if it is down, reads use db.
-      DB_READ_HOST: ${DB_READ_HOST-db_replica} # "DB_READ_HOST=" turns the replica off
-      # Catalog cache (docs/performance.md, 6.4). Without Redis the API keeps
-      # serving from the database, so there is no hard dependency on it.
-      REDIS_HOST: redis
-      CATALOG_CACHE_STORE: ${CATALOG_CACHE_STORE:-catalog}
-      # RabbitMQ (AMQP, internal network only): order events and real-time.
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_USER: ${RABBITMQ_USER}
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
-      # Outgoing email (SMTP), used by the mail worker.
-      MAIL_MAILER: ${MAIL_MAILER:-smtp}
-      MAIL_HOST: ${MAIL_HOST}
-      MAIL_PORT: ${MAIL_PORT:-587}
-      MAIL_SCHEME: ${MAIL_SCHEME:-}
-      MAIL_USERNAME: ${MAIL_USERNAME}
-      MAIL_PASSWORD: ${MAIL_PASSWORD}
-      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
-      MAIL_FROM_NAME: "Docker Store"
-    ports:
-      - "${PORT}:3000"
+    environment:
+      <<: *backend-environment
+      RUN_MIGRATIONS: "1"
+      MIGRATE_ONLY: "1"
+      DB_READ_HOST: "" # migrations read the primary only
+
+  # ---- 3 identical API instances (requirement 5) ----
+  backend1:
+    <<: *backend-instance
+    container_name: laravel_backend_1
+    environment:
+      <<: *backend-environment
+      INSTANCE_NAME: backend1
+
+  backend2:
+    <<: *backend-instance
+    container_name: laravel_backend_2
+    environment:
+      <<: *backend-environment
+      INSTANCE_NAME: backend2
+
+  backend3:
+    <<: *backend-instance
+    container_name: laravel_backend_3
+    environment:
+      <<: *backend-environment
+      INSTANCE_NAME: backend3
+
+  # Load balancer: the only door to the API. Strategy: least_conn (lb/nginx.conf).
+  lb:
+    image: nginx:1.27-alpine
+    container_name: laravel_lb
+    restart: unless-stopped
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+      backend3:
+        condition: service_healthy
     volumes:
-      - uploads_laravel:/app/uploads # uploaded product images survive rebuilds
-      - ./secrets:/run/secrets:ro    # never committed (see .gitignore)
+      - ./lb/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${PORT:-3000}:80"
 
   # Same image as backend; delivers parked inventory releases every minute.
+  # Exactly ONE scheduler: never scale it (jobs would run several times).
   scheduler:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+    build: *backend-build
+    image: docker-store-backend
     container_name: laravel_scheduler
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     entrypoint: ["php", "artisan", "schedule:work"]
-    # The outbox and every scheduled job read and write on the primary only.
+    healthcheck:
+      disable: true
     environment:
       <<: *backend-environment
       DB_READ_HOST: ""
     volumes:
       - ./secrets:/run/secrets:ro
 
-  # Same image as backend; consumes mail.order_events and sends the order
-  # emails. Independent of the API: it reads the primary only, and a message
-  # it did not finish returns to the queue when it stops.
+  # 3 workers on the SAME queue (mail.order_events): RabbitMQ hands each
+  # message to one worker only (competing consumers). No container_name, so it
+  # can be replicated; `--scale worker=N` overrides the number.
   worker:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    container_name: laravel_worker
+    build: *backend-build
+    image: docker-store-backend
     restart: unless-stopped
+    deploy:
+      replicas: 3
     depends_on:
       db:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     entrypoint: ["php", "artisan", "rabbitmq:work-mail"]
+    # The base image's healthcheck probes the web server, which workers don't
+    # run (it would show "unhealthy"). A dead worker exits and is restarted.
+    healthcheck:
+      disable: true
     environment:
       <<: *backend-environment
       DB_READ_HOST: ""
     volumes:
       - ./secrets:/run/secrets:ro
 
-  # Cache for the product catalog. Data is disposable: no volume, and an
-  # eviction policy so it never refuses writes when full.
   redis:
     image: redis:7.4-alpine
     container_name: laravel_redis
@@ -155,9 +233,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Message broker for order events (workers) and real-time updates (browsers
-  # over Web-STOMP). Browser logins are checked by Laravel through the HTTP
-  # auth backend (rabbitmq/rabbitmq.conf).
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: laravel_rabbitmq
@@ -172,16 +247,12 @@ services:
     ports:
       - "15672:15672"   # management UI (demo and proofs)
       - "15674:15674"   # Web-STOMP, used by the browsers
-      # 5672 (AMQP) is NOT published: only the backend and the worker use it.
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 10s
       retries: 10
 
-  # Hot standby of db (streaming replication), read-only. Built from the
-  # official image: the script makes the base backup on first start.
-  # REPLICA_APPLY_DELAY=3s delays replay on purpose (demo of replication lag).
   db_replica:
     image: postgres:16-alpine
     container_name: laravel_db_replica
@@ -250,22 +321,21 @@ services:
     container_name: laravel_frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      - lb
     ports:
       - "${FRONTEND_PORT:-8080}:80"
 
   # ---- load testing (docs/performance.md); only with --profile perf ----
 
-  # Backend image with APP_ENV=perf, for `php artisan perf:seed`.
-  #   docker compose --profile perf run --rm perf-tools perf:seed --fresh
   perf-tools:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+    build: *backend-build
+    image: docker-store-backend
     profiles: ["perf"]
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
       <<: *backend-environment
       APP_ENV: perf
@@ -273,14 +343,13 @@ services:
     entrypoint: ["php", "artisan"]
     command: ["perf:seed"]
 
-  # k6 load test against the backend on the compose network.
-  #   docker compose --profile perf run --rm -e PROFILE=smoke k6
+  # k6 load test; goes through the load balancer, like a real client.
   k6:
     image: grafana/k6:0.54.0
     profiles: ["perf"]
     user: "0" # write results into the bind mount on any host
     environment:
-      BASE_URL: ${PERF_BASE_URL:-http://backend:3000/api/v1}
+      BASE_URL: ${PERF_BASE_URL:-http://lb/api/v1}
       RESULTS_DIR: /results
     volumes:
       - ./perf/k6:/scripts:ro

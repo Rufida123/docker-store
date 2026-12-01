@@ -1,0 +1,24 @@
+# DEMO ONLY - reproduces the "files stored inside the instance" problem.
+# Each API instance gets its OWN uploads volume, as if images lived in the
+# container's filesystem. An image uploaded through backend1 then answers 404
+# when the load balancer sends the request to backend2 or backend3.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.before-uploads.yml up -d
+#
+# The fixed version is the plain docker-compose.yml (one shared uploads_laravel
+# volume mounted on all three instances).
+services:
+  backend1:
+    volumes:
+      - uploads_b1:/app/uploads
+  backend2:
+    volumes:
+      - uploads_b2:/app/uploads
+  backend3:
+    volumes:
+      - uploads_b3:/app/uploads
+
+volumes:
+  uploads_b1:
+  uploads_b2:
+  uploads_b3:

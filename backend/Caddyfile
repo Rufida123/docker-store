@@ -1,7 +1,10 @@
 {
 	frankenphp {
-		# Enough PHP threads to serve bursts of parallel checkouts.
-		num_threads 32
+		# PHP threads PER INSTANCE. Every busy thread can hold one PostgreSQL
+		# connection, and Postgres allows 100 by default: 3 instances x 32
+		# threads (96) plus workers/scheduler would run out ("too many clients").
+		# 3 x 16 = 48 threads in total still serves bursts of parallel checkouts.
+		num_threads {$PHP_THREADS:16}
 	}
 	auto_https off
 }
@@ -11,6 +14,9 @@
 
 	# The API never advertises its server software.
 	header -Server
+
+	# Which instance answered (backend1/2/3): used to prove load distribution.
+	header X-Served-By {$INSTANCE_NAME:unknown}
 
 	# Internal URLs (RabbitMQ -> Laravel) do not exist on the public port.
 	@internal path /api/v1/internal/*
