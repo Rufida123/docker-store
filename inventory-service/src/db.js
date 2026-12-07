@@ -6,7 +6,7 @@ const pool = new Pool({
 });
 
 pool.on('error', (err) => {
-  console.error('Unexpected PostgreSQL error:', err);
+  require('./log').log('error', 'Unexpected PostgreSQL error', { error: err.message });
 });
 
 module.exports = pool;

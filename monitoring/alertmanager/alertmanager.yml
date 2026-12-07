@@ -1,0 +1,17 @@
+# Alerts are visible at http://localhost:9093 and in Grafana. To also get
+# them by e-mail, fill in the email_configs block (same SMTP as the mail worker).
+route:
+  receiver: default
+  group_by: [alertname, instance]
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 1h
+
+receivers:
+  - name: default
+    # email_configs:
+    #   - to: ops@example.com
+    #     from: store@example.com
+    #     smarthost: smtp.example.com:587
+    #     auth_username: ...
+    #     auth_password: ...

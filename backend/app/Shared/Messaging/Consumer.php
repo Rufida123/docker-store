@@ -2,6 +2,7 @@
 
 namespace App\Shared\Messaging;
 
+use App\Shared\Observability\CorrelationId;
 use Illuminate\Support\Facades\Log;
 use PhpAmqpLib\Message\AMQPMessage;
 use PhpAmqpLib\Wire\AMQPTable;
@@ -53,7 +54,29 @@ final class Consumer
         }
     }
 
+    /**
+     * Adopts the correlation ID the publisher put on the message, so every log
+     * line written while handling it (the email, a retry, the dead letter)
+     * carries the ID of the request that created the order.
+     */
     private function handle(string $queue, AMQPMessage $message, callable $handler): void
+    {
+        $incoming = $message->has('correlation_id') ? $message->get('correlation_id') : null;
+        CorrelationId::set(CorrelationId::fromIncoming($incoming));
+
+        Log::info('message received', [
+            'queue' => $queue,
+            'message_id' => $message->has('message_id') ? $message->get('message_id') : null,
+        ]);
+
+        try {
+            $this->process($queue, $message, $handler);
+        } finally {
+            CorrelationId::clear();
+        }
+    }
+
+    private function process(string $queue, AMQPMessage $message, callable $handler): void
     {
         try {
             $body = json_decode($message->getBody(), true, 512, JSON_THROW_ON_ERROR);
@@ -64,8 +87,15 @@ final class Consumer
         }
 
         try {
+            $startedAt = hrtime(true);
             $handler($body, $message);
             $message->ack();
+            Log::info('message processed', [
+                'queue' => $queue,
+                'type' => $body['type'] ?? null,
+                'message_id' => $body['id'] ?? null,
+                'duration_ms' => round((hrtime(true) - $startedAt) / 1e6, 1),
+            ]);
         } catch (Throwable $e) {
             $attempt = self::attempts($message, $queue) + 1;
             Log::warning("{$queue}: attempt {$attempt}/{$this->maxAttempts} failed: ".$e->getMessage());
@@ -80,7 +110,7 @@ final class Consumer
 
     private function deadLetter(string $queue, AMQPMessage $message, string $error): void
     {
-        $copy = new AMQPMessage($message->getBody(), [
+        $properties = [
             'content_type' => 'application/json',
             'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
             'application_headers' => new AMQPTable([
@@ -88,7 +118,12 @@ final class Consumer
                 'x-error' => mb_substr($error, 0, 500),
                 'x-failed-at' => gmdate('c'),
             ]),
-        ]);
+        ];
+        $correlationId = CorrelationId::get();
+        if ($correlationId !== null) {
+            $properties['correlation_id'] = $correlationId;
+        }
+        $copy = new AMQPMessage($message->getBody(), $properties);
 
         $ch = $this->rabbit->channel();
         $ch->basic_publish($copy, '', Topology::DLQ);

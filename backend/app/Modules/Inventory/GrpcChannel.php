@@ -5,6 +5,7 @@ namespace App\Modules\Inventory;
 use App\Shared\InventoryError;
 use App\Shared\InventoryTimeout;
 use App\Shared\InventoryUnavailable;
+use App\Shared\Observability\CorrelationId;
 
 use Google\Protobuf\Internal\Message;
 use Illuminate\Support\Facades\Log;
@@ -67,6 +68,19 @@ class GrpcChannel
         $payload = $request->serializeToString();
         $frame = "\x00".pack('N', strlen($payload)).$payload;
 
+        $requestHeaders = [
+            'Content-Type: application/grpc',
+            'TE: trailers',
+            'grpc-timeout: '.$this->timeoutMs.'m', // "m" = milliseconds
+            'Expect:',
+        ];
+        // gRPC metadata = HTTP/2 headers: the inventory service reads this one
+        // and logs under the same correlation ID as the request.
+        $correlationId = CorrelationId::get();
+        if ($correlationId !== null) {
+            $requestHeaders[] = 'x-correlation-id: '.$correlationId;
+        }
+
         $headers = [];
         $ch = curl_init('http://'.$this->address.$fullMethod);
         curl_setopt_array($ch, [
@@ -76,12 +90,7 @@ class GrpcChannel
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT_MS => $this->timeoutMs,
             CURLOPT_CONNECTTIMEOUT_MS => $this->connectTimeoutMs,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/grpc',
-                'TE: trailers',
-                'grpc-timeout: '.$this->timeoutMs.'m', // "m" = milliseconds
-                'Expect:',
-            ],
+            CURLOPT_HTTPHEADER => $requestHeaders,
             // Headers AND HTTP/2 trailers both arrive here.
             CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$headers): int {
                 $parts = explode(':', $line, 2);

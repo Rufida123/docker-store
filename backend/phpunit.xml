@@ -26,6 +26,7 @@
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
+        <env name="METRICS_ENABLED" value="false"/>
         <env name="CATALOG_CACHE_STORE" value="array"/>
         <env name="ROUTING_CACHE_STORE" value="array"/>
         <env name="REALTIME_CACHE_STORE" value="array"/>

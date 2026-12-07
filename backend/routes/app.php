@@ -7,6 +7,14 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/health', fn () => ApiResponse::json(['status' => 'ok']));
 
+// Prometheus scrape target. Reachable only on the private port 3001: the
+// Caddyfile answers 404 for it on the public port 3000 (docs/monitoring.md).
+Route::get('/metrics', fn () => response(
+    app(\App\Shared\Metrics\Metrics::class)->render(),
+    200,
+    ['Content-Type' => 'text/plain; version=0.0.4; charset=utf-8'],
+));
+
 // Uploaded product images (static files, not part of the versioned API).
 Route::get('/uploads/products/{file}', [\App\Modules\Products\Http\Controllers\ImagesController::class, 'show'])
     ->where('file', '[^/]+');

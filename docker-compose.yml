@@ -9,7 +9,8 @@ x-backend-environment: &backend-environment
   APP_DEBUG: "false"
   # The SAME key on every instance (and worker). No random per-container key.
   APP_KEY: ${APP_KEY:?set the same APP_KEY in .env for all instances}
-  LOG_CHANNEL: stderr
+  LOG_CHANNEL: json   # one JSON object per line (docs/logging.md)
+  SERVICE_NAME: api
   LOG_LEVEL: info
   DB_CONNECTION: pgsql
   DB_HOST: db
@@ -133,6 +134,7 @@ services:
       <<: *backend-environment
       RUN_MIGRATIONS: "1"
       MIGRATE_ONLY: "1"
+      SERVICE_NAME: migrate
       DB_READ_HOST: "" # migrations read the primary only
 
   # ---- 3 identical API instances (requirement 5) ----
@@ -192,6 +194,7 @@ services:
     environment:
       <<: *backend-environment
       DB_READ_HOST: ""
+      SERVICE_NAME: scheduler
     volumes:
       - ./secrets:/run/secrets:ro
 
@@ -219,6 +222,7 @@ services:
     environment:
       <<: *backend-environment
       DB_READ_HOST: ""
+      SERVICE_NAME: worker
     volumes:
       - ./secrets:/run/secrets:ro
 
@@ -325,6 +329,51 @@ services:
     ports:
       - "${FRONTEND_PORT:-8080}:80"
 
+  # ---- monitoring (requirement 6, docs/monitoring.md) ----
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: laravel_prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data_laravel:/prometheus
+    depends_on:
+      - alertmanager
+    ports:
+      - "9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: laravel_alertmanager
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: laravel_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/store.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data_laravel:/var/lib/grafana
+    depends_on:
+      - prometheus
+    ports:
+      - "3002:3000" # 3000 is the load balancer
+
   # ---- load testing (docs/performance.md); only with --profile perf ----
 
   perf-tools:
@@ -362,3 +411,5 @@ volumes:
   uploads_laravel:
   inventory_pgdata_laravel:
   rabbitmq_data_laravel:
+  prometheus_data_laravel:
+  grafana_data_laravel:

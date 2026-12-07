@@ -105,6 +105,22 @@ return [
             'processors' => [PsrLogMessageProcessor::class],
         ],
 
+        // One JSON object per line on stderr, stamped with service, instance
+        // and correlation_id, and cleaned of passwords/tokens (docs/logging.md).
+        'json' => [
+            'driver' => 'monolog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'handler' => StreamHandler::class,
+            'handler_with' => [
+                'stream' => 'php://stderr',
+            ],
+            'formatter' => \App\Shared\Observability\JsonLogFormatter::class,
+            'processors' => [
+                \App\Shared\Observability\LogContextProcessor::class,
+                \App\Shared\Observability\RedactSecretsProcessor::class,
+            ],
+        ],
+
         'syslog' => [
             'driver' => 'syslog',
             'level' => env('LOG_LEVEL', 'debug'),

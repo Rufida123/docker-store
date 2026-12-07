@@ -2,6 +2,8 @@
 
 namespace App\Shared\Messaging;
 
+use App\Shared\Observability\CorrelationId;
+use Illuminate\Support\Facades\Log;
 use PhpAmqpLib\Message\AMQPMessage;
 
 /**
@@ -34,16 +36,27 @@ final class EventPublisher
                 'data' => $data,
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 
-            $ch->basic_publish(new AMQPMessage($body, [
+            $properties = [
                 'content_type' => 'application/json',
                 'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
                 'message_id' => $id,
                 'type' => $routingKey,
                 'timestamp' => time(),
-            ]), $exchange, $routingKey);
+            ];
+            // The correlation ID travels with the message, so the worker that
+            // picks it up logs under the same ID as the request that made it.
+            $correlationId = CorrelationId::get();
+            if ($correlationId !== null) {
+                $properties['correlation_id'] = $correlationId;
+            }
+
+            $ch->basic_publish(new AMQPMessage($body, $properties), $exchange, $routingKey);
         }
 
         $ch->wait_for_pending_acks(5.0);
+        Log::info('events published to RabbitMQ', [
+            'types' => array_map(fn (array $m): string => (string) $m[1], $messages),
+        ]);
     }
 
     private static function uuid(): string

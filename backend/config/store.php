@@ -26,6 +26,14 @@ return [
         'connect_timeout_ms' => (int) env('INVENTORY_CONNECT_TIMEOUT_MS', 500),
     ],
 
+    // Prometheus metrics (requirement 6, docs/monitoring.md). Each instance
+    // keeps its own numbers under its INSTANCE_NAME; /metrics is only
+    // reachable on the private port 3001.
+    'metrics' => [
+        'enabled' => filter_var(env('METRICS_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'instance' => env('INSTANCE_NAME', 'local'),
+    ],
+
     // Load tests only (docs/performance.md): adds X-Query-Count / X-Query-Time-Ms headers.
     'perf' => [
         'query_log' => filter_var(env('PERF_QUERY_LOG', false), FILTER_VALIDATE_BOOLEAN),

@@ -18,8 +18,9 @@
 	# Which instance answered (backend1/2/3): used to prove load distribution.
 	header X-Served-By {$INSTANCE_NAME:unknown}
 
-	# Internal URLs (RabbitMQ -> Laravel) do not exist on the public port.
-	@internal path /api/v1/internal/*
+	# Internal URLs (RabbitMQ -> Laravel) and the Prometheus metrics page do
+	# not exist on the public port (they are served on :3001 below).
+	@internal path /api/v1/internal/* /metrics
 	handle @internal {
 		respond 404
 	}

@@ -5,6 +5,7 @@ const grpc = require('@grpc/grpc-js');
 const pool = require('./db');
 const { migrate } = require('./migrate');
 const { buildServer } = require('./service');
+const { log } = require('./log');
 
 const ADDRESS = process.env.INVENTORY_LISTEN_ADDR || '0.0.0.0:50051';
 
@@ -18,10 +19,10 @@ async function main() {
       err ? reject(err) : resolve()
     );
   });
-  console.log(`Inventory service listening on ${ADDRESS}`);
+  log('info', `Inventory service listening on ${ADDRESS}`);
 
   const shutdown = (signal) => {
-    console.log(`${signal} received, shutting down...`);
+    log('info', `${signal} received, shutting down...`);
     server.tryShutdown(async () => {
       await pool.end().catch(() => {});
       process.exit(0);
@@ -32,6 +33,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Failed to start:', err);
+  log('error', 'Failed to start', { error: err.message });
   process.exit(1);
 });

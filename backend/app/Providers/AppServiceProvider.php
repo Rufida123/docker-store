@@ -17,6 +17,14 @@ class AppServiceProvider extends ServiceProvider
         // One routing decision per request (docs/performance.md, 6.6).
         $this->app->singleton(ReadRouter::class);
 
+        // Prometheus metrics of this instance (docs/monitoring.md).
+        $this->app->singleton(\App\Shared\Metrics\Metrics::class, fn () => new \App\Shared\Metrics\Metrics(
+            config('store.metrics.enabled')
+                ? new \App\Shared\Metrics\RedisMetricsStore
+                : new \App\Shared\Metrics\ArrayMetricsStore,
+            (string) config('store.metrics.instance'),
+        ));
+
         $this->app->singleton(RabbitConnection::class,
             fn () => new RabbitConnection(config('rabbitmq.connection')));
         $this->app->singleton(EventPublisher::class,
@@ -51,11 +59,25 @@ class AppServiceProvider extends ServiceProvider
             }
         }
 
+        // Requests per instance, latency and errors for Prometheus. First in
+        // the stack, so the time covers every other middleware too.
+        if (config('store.metrics.enabled')) {
+            $this->app->make(\Illuminate\Contracts\Http\Kernel::class)
+                ->prependMiddleware(\App\Shared\Http\Middleware\RecordMetrics::class);
+        }
+
         // Performance tests only: X-Query-Count / X-Query-Time-Ms headers.
         // When PERF_QUERY_LOG is off the middleware is not in the stack at all.
         if (config('store.perf.query_log')) {
             $this->app->make(\Illuminate\Contracts\Http\Kernel::class)
                 ->prependMiddleware(\App\Shared\Http\Middleware\QueryCounter::class);
         }
+
+        // Correlation ID + one JSON log line per request (docs/logging.md).
+        // Prepended last = first in the stack: the ID exists before anything
+        // else runs, so every later log line carries it.
+        $kernel = $this->app->make(\Illuminate\Contracts\Http\Kernel::class);
+        $kernel->prependMiddleware(\App\Shared\Http\Middleware\RequestLog::class);
+        $kernel->prependMiddleware(\App\Shared\Http\Middleware\CorrelationIdMiddleware::class);
     }
 }
